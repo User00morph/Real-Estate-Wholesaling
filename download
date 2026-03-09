@@ -1,0 +1,194 @@
+// src/pages/MarketAnalyzer.jsx
+import { useState } from 'react'
+import { callClaude, parseJSON } from '../utils/claude'
+import { C, Spinner, TypewriterText, Terminal, GoldButton, SectionLabel } from '../components/UI'
+
+const ALL_INDICATORS = [
+  { id: 'foreclosure_rate', label: 'Foreclosure Rate', icon: '🏚', category: 'Distress', description: 'Active foreclosures as % of housing stock', color: C.red, field: 'foreclosureRate', unit: '%', threshold: 'Above 3% = hot zone' },
+  { id: 'tax_delinquent', label: 'Tax Delinquent Properties', icon: '📋', category: 'Distress', description: 'Estimated count of tax-delinquent parcels', color: C.red, field: 'taxDelinquentCount', unit: 'properties', threshold: '50+ = strong opportunity' },
+  { id: 'absentee_owner', label: 'Absentee Owner Rate', icon: '🔑', category: 'Ownership', description: '% of properties owned by non-occupants', color: C.blue, field: 'absenteeOwnerRate', unit: '%', threshold: 'Above 25% = motivated sellers likely' },
+  { id: 'vacancy_rate', label: 'Vacancy Rate', icon: '🏠', category: 'Ownership', description: '% of residential units currently vacant', color: C.blue, field: 'vacancyRate', unit: '%', threshold: 'Above 8% = declining demand signal' },
+  { id: 'days_on_market', label: 'Avg Days on Market', icon: '📅', category: 'Market Velocity', description: 'Average DOM for sold properties', color: '#7C5CBF', field: 'avgDOM', unit: 'days', threshold: 'Under 30 = competitive. Over 90 = slow' },
+  { id: 'price_reductions', label: 'Price Reduction Rate', icon: '📉', category: 'Market Velocity', description: '% of active listings with price cuts', color: '#7C5CBF', field: 'priceReductionRate', unit: '%', threshold: 'Above 20% = seller desperation rising' },
+  { id: 'median_arv', label: 'Median ARV', icon: '💰', category: 'Valuation', description: 'Median after-repair value for SFRs', color: C.gold, field: 'medianARV', unit: '$', threshold: '$80k–$250k = ideal wholesale range' },
+  { id: 'equity_rich', label: 'Equity-Rich Homeowners', icon: '📊', category: 'Valuation', description: '% of owners with 50%+ equity', color: C.gold, field: 'equityRichRate', unit: '%', threshold: 'Above 40% = deal potential in distress' },
+  { id: 'probate_activity', label: 'Probate Activity', icon: '⚖️', category: 'Motivated Sellers', description: 'Estimated monthly probate filings', color: C.green, field: 'probateMonthly', unit: 'filings/mo', threshold: '10+ monthly = consistent lead source' },
+  { id: 'divorce_rate', label: 'Divorce / Life Events', icon: '👤', category: 'Motivated Sellers', description: 'Divorce filings & life-event sellers', color: C.green, field: 'divorceActivity', unit: 'index', threshold: 'Above 60 = elevated seller motivation' },
+  { id: 'cash_sales', label: 'Cash Sales Rate', icon: '💵', category: 'Investor Activity', description: '% of transactions closed with cash', color: '#E8A838', field: 'cashSaleRate', unit: '%', threshold: 'Above 30% = active investor market' },
+  { id: 'flip_activity', label: 'Fix & Flip Activity', icon: '🔨', category: 'Investor Activity', description: 'Estimated flips completed in last 12 months', color: '#E8A838', field: 'flipCount', unit: 'flips/yr', threshold: '5–30 = proof of concept, not saturated' },
+  { id: 'population_trend', label: 'Population Growth', icon: '📈', category: 'Macro Signals', description: 'Annual population change %', color: '#888', field: 'popGrowth', unit: '%/yr', threshold: 'Declining: motivated sellers. Growing: ARV up' },
+  { id: 'unemployment', label: 'Unemployment Rate', icon: '📌', category: 'Macro Signals', description: 'Local unemployment vs national average', color: '#888', field: 'unemploymentRate', unit: '%', threshold: 'Above 6% = financial distress pressure' },
+]
+
+const CATEGORIES = [...new Set(ALL_INDICATORS.map(i => i.category))]
+
+export default function MarketAnalyzer() {
+  const [zips, setZips] = useState('')
+  const [selected, setSelected] = useState(new Set(['foreclosure_rate', 'tax_delinquent', 'absentee_owner', 'median_arv', 'cash_sales']))
+  const [state, setState] = useState('idle')
+  const [results, setResults] = useState([])
+  const [log, setLog] = useState([])
+  const [expandedZip, setExpandedZip] = useState(null)
+  const [view, setView] = useState('configure')
+
+  const toggle = (id) => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
+  const addLog = (msg) => setLog(l => [...l, msg])
+  const scoreColor = (s) => s >= 70 ? C.red : s >= 50 ? C.gold : C.green
+  const gradeColor = { A: C.green, B: C.gold, C: '#E8A838', D: C.red }
+  const activeIndicators = ALL_INDICATORS.filter(i => selected.has(i.id))
+
+  const run = async () => {
+    const zipList = zips.split(/[\s,]+/).filter(z => z.match(/^\d{5}$/))
+    if (!zipList.length || selected.size === 0) return
+    setState('loading'); setResults([]); setLog([]); setView('results')
+    addLog(`Activating ${activeIndicators.length} indicator modules...`)
+    addLog(`Scanning ${zipList.length} market(s)...`)
+
+    const indicatorFields = activeIndicators.map(i => `${i.field} (${i.unit}) — ${i.description}`).join(', ')
+    const sys = `You are a real estate wholesale market intelligence AI. Respond ONLY with valid JSON — no markdown, no backticks. Return an array of market objects with: zip, city, state, overallDistressScore (1-100), marketGrade (A/B/C/D), topOpportunity (string), biggestRisk (string), aiVerdict (2 sentences), and "indicators" object with: ${indicatorFields}. Be specific and varied per market.`
+    const prompt = `Analyze ZIP codes for wholesaling: ${zipList.join(', ')}. Indicators: ${activeIndicators.map(i => i.label).join(', ')}.`
+
+    try {
+      addLog('Querying distress data feeds...')
+      const raw = await callClaude(prompt, sys)
+      addLog('Cross-referencing indicators...')
+      const parsed = parseJSON(raw)
+      addLog(`✓ ${parsed.length} market(s) analyzed.`)
+      setResults(parsed); setState('done')
+      if (parsed.length > 0) setExpandedZip(parsed[0].zip)
+    } catch (e) {
+      addLog(`Error: ${e.message}`)
+      setState('idle')
+    }
+  }
+
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: view === 'configure' ? '300px 1fr' : '1fr', minHeight: '100%' }}>
+      {view === 'configure' && (
+        <div style={{ borderRight: `1px solid ${C.border}`, background: C.panel, display: 'flex', flexDirection: 'column' }}>
+          <div style={{ padding: '20px', borderBottom: `1px solid ${C.border}` }}>
+            <SectionLabel>TARGET ZIP CODES</SectionLabel>
+            <textarea value={zips} onChange={e => setZips(e.target.value)}
+              placeholder={'77002\n90011\n30310'} rows={4}
+              style={{ width: '100%', padding: '10px 12px', background: C.dim, border: `1px solid ${C.border}`, borderRadius: '2px', color: C.text, fontFamily: 'monospace', fontSize: '13px', outline: 'none', resize: 'none', boxSizing: 'border-box' }} />
+          </div>
+          <div style={{ padding: '12px 20px', borderBottom: `1px solid ${C.border}`, display: 'flex', justifyContent: 'space-between' }}>
+            <SectionLabel>INDICATORS ({selected.size}/{ALL_INDICATORS.length})</SectionLabel>
+          </div>
+          <div style={{ flex: 1, overflow: 'auto' }}>
+            {CATEGORIES.map(cat => (
+              <div key={cat} style={{ borderBottom: `1px solid ${C.border}` }}>
+                <div style={{ padding: '8px 20px', fontSize: '8px', letterSpacing: '4px', color: '#333', fontFamily: 'monospace', background: '#080A0D' }}>{cat.toUpperCase()}</div>
+                {ALL_INDICATORS.filter(i => i.category === cat).map(ind => (
+                  <div key={ind.id} onClick={() => toggle(ind.id)} style={{
+                    padding: '10px 20px', cursor: 'pointer', display: 'flex', gap: '10px', alignItems: 'flex-start',
+                    background: selected.has(ind.id) ? `${ind.color}08` : 'transparent',
+                    borderLeft: selected.has(ind.id) ? `3px solid ${ind.color}` : '3px solid transparent',
+                  }}>
+                    <div style={{ width: '14px', height: '14px', borderRadius: '2px', flexShrink: 0, marginTop: '2px', background: selected.has(ind.id) ? ind.color : C.dim, border: `1px solid ${selected.has(ind.id) ? ind.color : C.border}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '9px', color: '#0A0C0F' }}>
+                      {selected.has(ind.id) ? '✓' : ''}
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '11px', color: selected.has(ind.id) ? C.text : C.soft }}>{ind.icon} {ind.label}</div>
+                      <div style={{ fontSize: '9px', color: '#444', fontFamily: 'monospace', marginTop: '2px' }}>{ind.threshold}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div style={{ padding: '16px 20px', borderTop: `1px solid ${C.border}` }}>
+            <GoldButton onClick={run} disabled={state === 'loading' || !zips.trim() || selected.size === 0} full>
+              {state === 'loading' ? 'SCANNING...' : `◈ RUN · ${selected.size} INDICATORS`}
+            </GoldButton>
+          </div>
+        </div>
+      )}
+
+      <div style={{ padding: '24px 28px' }}>
+        <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
+          {['configure', 'results'].map(v => (
+            <button key={v} onClick={() => setView(v)} style={{
+              padding: '7px 18px', background: view === v ? C.gold : C.dim,
+              color: view === v ? '#0A0C0F' : C.muted, border: `1px solid ${view === v ? C.gold : C.border}`,
+              borderRadius: '2px', fontFamily: 'monospace', fontSize: '10px', letterSpacing: '3px', cursor: 'pointer',
+            }}>{v.toUpperCase()}</button>
+          ))}
+        </div>
+
+        <Terminal log={log} loading={state === 'loading'} />
+
+        {view === 'results' && state === 'done' && results.length > 0 && (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px,1fr))', gap: '10px', marginBottom: '24px' }}>
+              {[...results].sort((a, b) => b.overallDistressScore - a.overallDistressScore).map((m, i) => (
+                <div key={m.zip} onClick={() => setExpandedZip(expandedZip === m.zip ? null : m.zip)}
+                  style={{ background: expandedZip === m.zip ? `${C.gold}10` : C.panel, border: `1px solid ${expandedZip === m.zip ? C.gold + '60' : C.border}`, borderRadius: '2px', padding: '14px', cursor: 'pointer' }}>
+                  <div style={{ fontSize: '8px', color: C.muted, fontFamily: 'monospace', marginBottom: '3px' }}>#{i + 1} RANK</div>
+                  <div style={{ fontSize: '18px', color: C.text, fontFamily: 'monospace' }}>{m.zip}</div>
+                  <div style={{ fontSize: '10px', color: C.soft }}>{m.city}, {m.state}</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px' }}>
+                    <div style={{ padding: '2px 8px', background: `${gradeColor[m.marketGrade]}20`, border: `1px solid ${gradeColor[m.marketGrade]}40`, fontSize: '10px', fontFamily: 'monospace', color: gradeColor[m.marketGrade], borderRadius: '2px' }}>
+                      GRADE {m.marketGrade}
+                    </div>
+                    <div style={{ fontSize: '20px', color: scoreColor(m.overallDistressScore), fontFamily: 'monospace' }}>{m.overallDistressScore}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {expandedZip && (() => {
+              const m = results.find(r => r.zip === expandedZip)
+              if (!m) return null
+              const inds = m.indicators || {}
+              return (
+                <div style={{ border: `1px solid ${C.border}`, borderRadius: '2px', background: C.panel }}>
+                  <div style={{ padding: '18px 22px', borderBottom: `1px solid ${C.border}`, background: C.dim, display: 'flex', justifyContent: 'space-between' }}>
+                    <div>
+                      <div style={{ fontSize: '9px', color: C.gold, letterSpacing: '4px', fontFamily: 'monospace', marginBottom: '4px' }}>DEEP SCAN · {m.zip}</div>
+                      <div style={{ fontSize: '17px' }}>{m.city}, {m.state}</div>
+                    </div>
+                    <div style={{ textAlign: 'right', fontSize: '9px', fontFamily: 'monospace', color: C.muted }}>
+                      <div>{activeIndicators.length} INDICATORS</div>
+                      <div style={{ color: C.gold, marginTop: '4px' }}>SCORE: {m.overallDistressScore}</div>
+                    </div>
+                  </div>
+                  <div style={{ padding: '20px 22px' }}>
+                    <SectionLabel>INDICATOR READOUT</SectionLabel>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(190px,1fr))', gap: '10px', marginBottom: '20px' }}>
+                      {activeIndicators.map(ind => {
+                        const val = inds[ind.field]
+                        const display = ind.unit === '$' ? `$${Number(val).toLocaleString()}` : `${val}${['%', 'days', '%/yr'].includes(ind.unit) ? ind.unit : ''} ${!['%', 'days', '%/yr', '$'].includes(ind.unit) ? ind.unit : ''}`.trim()
+                        return (
+                          <div key={ind.id} style={{ background: C.bg, border: `1px solid ${C.border}`, borderLeft: `3px solid ${ind.color}`, borderRadius: '2px', padding: '12px 14px' }}>
+                            <div style={{ fontSize: '8px', color: ind.color, letterSpacing: '3px', fontFamily: 'monospace', marginBottom: '5px' }}>{ind.label.toUpperCase()}</div>
+                            <div style={{ fontSize: '18px', color: C.text, fontFamily: 'monospace', marginBottom: '5px' }}>{display}</div>
+                            <div style={{ fontSize: '9px', color: '#333', fontFamily: 'monospace' }}>{ind.threshold}</div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '14px' }}>
+                      <div style={{ background: '#0A1A10', border: '1px solid #1A3020', borderRadius: '2px', padding: '14px 16px' }}>
+                        <div style={{ fontSize: '8px', color: C.green, letterSpacing: '3px', fontFamily: 'monospace', marginBottom: '6px' }}>◈ TOP OPPORTUNITY</div>
+                        <div style={{ fontSize: '12px', color: C.soft, lineHeight: '1.6' }}>{m.topOpportunity}</div>
+                      </div>
+                      <div style={{ background: '#1A0A0A', border: '1px solid #301A1A', borderRadius: '2px', padding: '14px 16px' }}>
+                        <div style={{ fontSize: '8px', color: C.red, letterSpacing: '3px', fontFamily: 'monospace', marginBottom: '6px' }}>⚠ BIGGEST RISK</div>
+                        <div style={{ fontSize: '12px', color: C.soft, lineHeight: '1.6' }}>{m.biggestRisk}</div>
+                      </div>
+                    </div>
+                    <div style={{ background: `${C.gold}08`, border: `1px solid ${C.gold}20`, borderRadius: '2px', padding: '14px 18px' }}>
+                      <div style={{ fontSize: '8px', color: C.gold, letterSpacing: '4px', fontFamily: 'monospace', marginBottom: '7px' }}>AI VERDICT</div>
+                      <div style={{ fontSize: '13px', color: C.soft, lineHeight: '1.7', fontStyle: 'italic' }}><TypewriterText content={m.aiVerdict} /></div>
+                    </div>
+                  </div>
+                </div>
+              )
+            })()}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}

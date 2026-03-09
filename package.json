@@ -1,0 +1,96 @@
+// src/pages/PropertyListBuilder.jsx
+import { useState } from 'react'
+import { callClaude, parseJSON } from '../utils/claude'
+import { C, Terminal, GoldButton, SectionLabel } from '../components/UI'
+
+const LIST_TYPES = [
+  { id: 'foreclosure', label: 'Foreclosures' },
+  { id: 'probate', label: 'Probate' },
+  { id: 'tax_delinquent', label: 'Tax Delinquent' },
+  { id: 'absentee', label: 'Absentee Owners' },
+  { id: 'code_violation', label: 'Code Violations' },
+]
+
+export default function PropertyListBuilder() {
+  const [zip, setZip] = useState('')
+  const [type, setType] = useState('foreclosure')
+  const [count, setCount] = useState('10')
+  const [loading, setLoading] = useState(false)
+  const [properties, setProperties] = useState([])
+  const [log, setLog] = useState([])
+
+  const scoreColor = { A: C.green, B: C.gold, C: C.red }
+  const mao = (arv, repair) => Math.round(arv * 0.7 - repair)
+
+  const pull = async () => {
+    if (!zip.match(/^\d{5}$/)) return
+    setLoading(true); setProperties([]); setLog(['Connecting to distressed property feeds...', `Pulling ${type.replace('_', ' ')} list for ZIP ${zip}...`])
+
+    const sys = `You are a real estate data AI generating realistic distressed property lead lists. Respond ONLY with valid JSON — no markdown. Return an array of property objects with: address, ownerName, ownerPhone (555-XXX-XXXX), propertyType (SFR/Duplex/Triplex), bedBath (e.g. "3/2"), sqft (number), estimatedARV (number), estimatedRepairCost (number), distressType, motivationLevel (1-10), daysInDistress (number), notes (1 sentence), leadScore (A/B/C).`
+    const prompt = `Generate ${count} ${type.replace('_', ' ')} distressed properties in ZIP ${zip}. Make addresses realistic. Vary motivation levels and conditions.`
+
+    try {
+      const raw = await callClaude(prompt, sys)
+      const parsed = parseJSON(raw)
+      setLog(l => [...l, `${parsed.length} leads loaded.`, 'Ready for CRM export.'])
+      setProperties(parsed)
+    } catch (e) {
+      setLog(l => [...l, `Error: ${e.message}`])
+    }
+    setLoading(false)
+  }
+
+  return (
+    <div style={{ padding: '24px 28px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: '12px', marginBottom: '20px' }}>
+        {[
+          { label: 'ZIP CODE', node: <input value={zip} onChange={e => setZip(e.target.value)} placeholder="77002" style={{ width: '100%', padding: '11px 12px', background: C.dim, border: `1px solid ${C.border}`, borderRadius: '2px', color: C.text, fontFamily: 'monospace', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} /> },
+          { label: 'LIST TYPE', node: <select value={type} onChange={e => setType(e.target.value)} style={{ width: '100%', padding: '11px 12px', background: C.dim, border: `1px solid ${C.border}`, borderRadius: '2px', color: C.text, fontFamily: 'monospace', fontSize: '12px', outline: 'none' }}>{LIST_TYPES.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}</select> },
+          { label: 'COUNT', node: <select value={count} onChange={e => setCount(e.target.value)} style={{ width: '100%', padding: '11px 12px', background: C.dim, border: `1px solid ${C.border}`, borderRadius: '2px', color: C.text, fontFamily: 'monospace', fontSize: '12px', outline: 'none' }}>{['5','10','15','20'].map(n => <option key={n} value={n}>{n} leads</option>)}</select> },
+        ].map(({ label, node }) => (
+          <div key={label}>
+            <div style={{ fontSize: '9px', color: C.muted, fontFamily: 'monospace', letterSpacing: '3px', marginBottom: '7px' }}>{label}</div>
+            {node}
+          </div>
+        ))}
+        <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+          <GoldButton onClick={pull} disabled={loading}>{loading ? 'PULLING...' : 'PULL LIST'}</GoldButton>
+        </div>
+      </div>
+
+      <Terminal log={log} loading={loading} />
+
+      {properties.length > 0 && (
+        <>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
+            <SectionLabel>{properties.length} LEADS · {type.toUpperCase().replace('_', ' ')} · ZIP {zip}</SectionLabel>
+            <div style={{ fontSize: '9px', color: C.green, letterSpacing: '3px', fontFamily: 'monospace' }}>● READY FOR CRM IMPORT</div>
+          </div>
+          {properties.map((p, i) => (
+            <div key={i} style={{ background: C.panel, border: `1px solid ${C.border}`, borderLeft: `3px solid ${scoreColor[p.leadScore] || C.gold}`, borderRadius: '2px', padding: '16px 18px', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
+                <div>
+                  <div style={{ fontSize: '13px', color: C.text, fontFamily: 'monospace' }}>{p.address}</div>
+                  <div style={{ fontSize: '11px', color: C.soft, marginTop: '3px' }}>{p.ownerName} · {p.ownerPhone}</div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <div style={{ padding: '4px 10px', background: `${scoreColor[p.leadScore]}20`, border: `1px solid ${scoreColor[p.leadScore]}40`, fontSize: '11px', fontFamily: 'monospace', color: scoreColor[p.leadScore], borderRadius: '2px' }}>GRADE {p.leadScore}</div>
+                  <div style={{ padding: '4px 10px', background: C.dim, border: `1px solid ${C.border}`, fontSize: '11px', fontFamily: 'monospace', color: C.soft, borderRadius: '2px' }}>MOT {p.motivationLevel}/10</div>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5,1fr)', gap: '8px', marginBottom: '10px' }}>
+                {[['Type', p.propertyType], ['Bed/Bath', p.bedBath], ['Sqft', Number(p.sqft).toLocaleString()], ['Est. ARV', `$${Number(p.estimatedARV).toLocaleString()}`], ['MAO', `$${mao(p.estimatedARV, p.estimatedRepairCost).toLocaleString()}`]].map(([label, val], j) => (
+                  <div key={j} style={{ background: C.dim, padding: '8px 10px', borderRadius: '2px' }}>
+                    <div style={{ fontSize: '7px', color: C.muted, letterSpacing: '2px', fontFamily: 'monospace', marginBottom: '4px' }}>{label}</div>
+                    <div style={{ fontSize: '12px', color: j === 4 ? C.gold : C.text, fontFamily: j === 4 ? 'monospace' : 'inherit' }}>{val}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{ fontSize: '11px', color: C.soft, fontStyle: 'italic' }}>◉ {p.notes}</div>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  )
+}

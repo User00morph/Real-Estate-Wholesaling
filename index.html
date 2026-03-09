@@ -1,0 +1,39 @@
+// src/utils/claude.js
+// API key is stored in GitHub Secrets as VITE_ANTHROPIC_API_KEY
+// injected at build time by GitHub Actions — never exposed in source
+
+const API_KEY = import.meta.env.VITE_ANTHROPIC_API_KEY
+
+export async function callClaude(prompt, systemPrompt, maxTokens = 1000) {
+  if (!API_KEY) {
+    throw new Error('API key not configured. Set VITE_ANTHROPIC_API_KEY in GitHub Secrets.')
+  }
+
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': API_KEY,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    },
+    body: JSON.stringify({
+      model: 'claude-sonnet-4-20250514',
+      max_tokens: maxTokens,
+      system: systemPrompt,
+      messages: [{ role: 'user', content: prompt }]
+    })
+  })
+
+  if (!response.ok) {
+    const err = await response.json()
+    throw new Error(err?.error?.message || 'Claude API error')
+  }
+
+  const data = await response.json()
+  return data.content?.[0]?.text || ''
+}
+
+export function parseJSON(raw) {
+  return JSON.parse(raw.replace(/```json|```/g, '').trim())
+}
